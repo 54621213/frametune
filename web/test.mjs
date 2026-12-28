@@ -6,7 +6,7 @@ try {
   const { buildBrief } = await server.ssrLoadModule('/src/engine/brief.ts')
   const { synthesize } = await server.ssrLoadModule('/src/engine/synthesis.ts')
   const { STYLE_LABELS } = await server.ssrLoadModule('/src/engine/intent.ts')
-  const { captionFor, briefToRequest } = await server.ssrLoadModule('/src/engine/providers.ts')
+  const { captionFor, briefToRequest, promptFor, generateRemote, probeProxy, siteProxy } = await server.ssrLoadModule('/src/engine/providers.ts')
   const { analyzePhotos } = await server.ssrLoadModule('/src/analysis/images.ts')
   const { aceInputs, readEvents } = await server.ssrLoadModule('/src/engine/ace.ts')
   const a = { light: 40, warmth: -30, saturation: 20, contrast: 12, thumb: 'a' }
@@ -38,6 +38,45 @@ try {
   assert.equal(buildBrief({}, '钢琴和古筝，国风，后半段渐弱').contour,'ease')
   assert.equal(buildBrief({}, 'jazz piano solo, no drums, 80 bpm').style,'jazz')
   assert.equal(buildBrief({}, '忧伤，不要钢琴').instrumentation.includes('钢琴'),false)
+  const raw = '手碟、非洲复节奏，前半段留白，不要鼓'
+  const custom = buildBrief({ ...photos, photos: true }, raw, ['融入呼麦的泛音质感', '改用陶埙，时长一分钟'])
+  for (const provider of ['kie', 'musicgpt', 'ace-public']) {
+    const text = promptFor(custom, provider)
+    assert.ok(text.includes(raw))
+    assert.match(text, /泛音质感[\s\S]*陶埙/)
+    assert.match(text, /20.0s、40.0s/)
+    assert.doesNotMatch(text, /铺底合成器|BPM|synth pad/)
+  }
+  assert.equal(promptFor(custom, 'local'), custom.generation_prompt)
+  assert.match(promptFor(jazz, 'kie'), /目标速度 90 BPM/)
+  const original = global.fetch
+  try {
+    let submissions = 0
+    global.fetch = async (url, init) => {
+      const u = new URL(url)
+      assert.equal(u.origin, siteProxy)
+      if (u.pathname === '/health') return Response.json({ providers: { kie: true, musicgpt: false },
+        enabled: { kie: true, musicgpt: true }, remaining: { kie: 3, musicgpt: 0 } })
+      if (u.pathname === '/generate') {
+        const body = JSON.parse(init.body)
+        assert.deepEqual(body, { provider: body.provider, duration: 60, prompt: custom.cloud_prompt, exclude: ['drums and percussion'] })
+        submissions++
+        return Response.json({ task_id: 'ft-demo' })
+      }
+      if (u.pathname === '/task') return Response.json({ status: 'succeeded', tracks: [{ id: 'ft-demo.0', duration: 61 }] })
+      assert.equal(u.searchParams.get('id'), 'ft-demo.0')
+      return new Response(new Uint8Array(2100), { headers: { 'Content-Type': 'audio/mpeg' } })
+    }
+    assert.match((await probeProxy(siteProxy, 'kie')).message, /3 次/)
+    assert.match((await probeProxy(siteProxy, 'musicgpt')).message, /已用完/)
+    for (const provider of ['kie', 'musicgpt']) {
+      const opts = { base: siteProxy, provider, brief: custom, prompt: promptFor(custom, provider) }
+      assert.equal((await generateRemote(opts)).duration, 61)
+      await assert.rejects(generateRemote({ ...opts, prompt: '长'.repeat(1000) }), /999/)
+    }
+    assert.equal(submissions, 2)
+  } finally { global.fetch = original }
+  console.log('Kie and MusicGPT prompt preview, quota, requests and retrieval passed.')
   const schema = ['Prompt','Lyrics','BPM (optional)','Audio Duration (seconds)','batch size','Audio Format'].map(label=>({label}))
   assert.deepEqual(aceInputs(schema,'caption',90,30,'major'), ['caption','[Instrumental]',90,30,1,'mp3'])
   assert.equal(await readEvents(new Response('event: heartbeat\n\nevent: complete\r\ndata: [{"value":{"url":"ok"}}]\r\n\r\n')), 'ok')
