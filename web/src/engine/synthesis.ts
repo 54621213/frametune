@@ -1,7 +1,9 @@
-/** Offline instrumental synthesizer, ported from server/synthesis.py.
- *  Deterministic: the same MusicBrief always yields the same WAV, which keeps
- *  evaluation runs comparable. Runs entirely in the browser (no server). */
+/** Style-aware offline instrumental synthesizer.
+ *  Deterministic: identical MusicBrief -> identical WAV, so evaluation runs
+ *  stay comparable. Style presets change harmony, voicing, waveforms, drum
+ *  grid, swing and envelope, so a change of style or duration is audible. */
 import type { MusicBrief } from '../types'
+import { getPreset, type StylePreset, type Wave } from './styles'
 
 const SR = 22050
 const TABLE = 2048
@@ -23,7 +25,6 @@ const mtof = (m: number) => 440.0 * Math.pow(2, (m - 69) / 12.0)
 function lcg(seed: number): () => number {
   let s = seed & 0xFFFFFFFF
   return () => {
-    // Math.imul keeps the 32-bit multiply exact (no float precision loss).
     s = (Math.imul(1103515245, s) + 12345) & 0x7FFFFFFF
     return s / 0x7FFFFFFF
   }
@@ -32,11 +33,23 @@ function lcg(seed: number): () => number {
 /** Synchronous stable seed (browser replacement for sha256 hexdigest[:8]). */
 function stableSeed(text: string): number {
   let h = 0x811c9dc5
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i)
-    h = Math.imul(h, 0x01000193)
-  }
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) }
   return h >>> 0
+}
+
+/** Harmonic-sum oscillators; each style gets a distinct timbre. */
+function osc(wave: Wave, ph: number): number {
+  const i = Math.floor(ph * TABLE) % TABLE
+  switch (wave) {
+    case 'sine': return SIN[i]
+    case 'triangle': return SIN[i] * 0.78 + SIN[(3 * i) % TABLE] * 0.09 + SIN[(5 * i) % TABLE] * 0.03
+    case 'square': return SIN[i] * 0.75 + SIN[(3 * i) % TABLE] * 0.25 + SIN[(5 * i) % TABLE] * 0.14
+    case 'saw': return SIN[i] * 0.6 + SIN[(2 * i) % TABLE] * 0.3 + SIN[(3 * i) % TABLE] * 0.2 + SIN[(4 * i) % TABLE] * 0.12
+    case 'pluck': return SIN[i] * 0.78 + SIN[(2 * i) % TABLE] * 0.16 + SIN[(3 * i) % TABLE] * 0.06
+    case 'strings': return SIN[i] * 0.62 + SIN[(2 * i) % TABLE] * 0.22 + SIN[(3 * i) % TABLE] * 0.1 + SIN[(2 * i + 7) % TABLE] * 0.06
+    case 'epiano': return SIN[i] * 0.82 + SIN[(2 * i) % TABLE] * 0.14 + SIN[(4 * i) % TABLE] * 0.04
+    default: return SIN[i]
+  }
 }
 
 function envelope(age: number, dur: number, attack: number, release: number): number {
@@ -46,28 +59,28 @@ function envelope(age: number, dur: number, attack: number, release: number): nu
   return 1.0
 }
 
-type Ev = [number, number, number, number, string]
-type Act = [number, number, number, number, string, number]
+type Kind = 'pad' | 'bass' | 'pluck' | 'kick' | 'hat' | 'snare'
+type Ev = [number, number, number, number, Kind, Wave]
+type Act = [number, number, number, number, Kind, Wave, number]
 
-function events(brief: MusicBrief, rnd: () => number): Ev[] {
-  const bpm = brief.bpm, beat = 60.0 / bpm, dur = brief.duration
-  const major = brief.mode === 'major'
-  const energy = brief.energy, brightness = brief.brightness, percussion = brief.percussion
-  const root = major ? 48 : 45
-  const third = major ? 4 : 3
-  const pent = major ? [0, 2, 4, 7, 9] : [0, 3, 5, 7, 10]
-  const prog = major ? [0, 5, 7, 5] : [0, -2, -5, -2]
+function events(brief: MusicBrief, preset: StylePreset, rnd: () => number): Ev[] {
+  const { bpm, mode, energy, brightness, percussion, swing } = brief
+  const dur = brief.duration
+  const beat = 60.0 / bpm
   const chordLen = beat * 4
+  const step = beat / 4
+  const root = mode === 'major' ? 48 : 45
+  const { prog, chord, scale, layers: L, drum, waves } = preset
   const ev: Ev[] = []
   const r4 = (x: number) => Math.round(x * 10000) / 10000
-
-  const add = (start: number, length: number, freq: number, amp: number, kind: string) => {
+  const swingShift = (s: number) => (s % 2 === 1 ? swing * step * 0.5 : 0)
+  const add = (start: number, length: number, freq: number, amp: number, kind: Kind, wave: Wave) => {
     if (start >= dur || start + length <= 0) return
-    ev.push([r4(start), r4(length), freq, amp, kind])
+    ev.push([r4(start), r4(length), freq, amp, kind, wave])
   }
 
   // Important cuts snapped to the nearest beat (PRD 6.3 perceptual match).
-  const accents = new Set<number>()
+  const accentBeats = new Set<number>()
   const beatCount = Math.floor(dur / beat) + 1
   for (const t of brief.accent_times || []) {
     let best = 0, bestD = Infinity
@@ -75,43 +88,69 @@ function events(brief: MusicBrief, rnd: () => number): Ev[] {
       const d = Math.abs(i * beat - t)
       if (d < bestD) { bestD = d; best = i }
     }
-    accents.add(best)
+    accentBeats.add(best)
   }
-  const beats = beatCount
 
-  for (let k = 0; k < Math.floor(dur / chordLen) + 2; k++) {
+  const bars = Math.floor(dur / chordLen) + 2
+  for (let k = 0; k < bars; k++) {
     const t0 = k * chordLen
     const cr = root + prog[k % prog.length]
-    const chord = [cr, cr + third, cr + 7]
-    for (const m of chord) add(t0, chordLen + 0.25, mtof(m), 0.085 * (0.6 + brightness * 0.6), 'pad')
-    add(t0, chordLen * 0.92, mtof(cr - 12), 0.13, 'bass')
-    const steps = Math.floor(chordLen / (beat / 2))
-    for (let s = 0; s < steps; s++) {
-      if (rnd() > 0.42 + energy * 0.4) continue
-      let m = cr + 12 + pent[Math.floor(rnd() * pent.length)]
-      if (rnd() > 0.72) m = chord[Math.floor(rnd() * chord.length)] + 12
-      add(t0 + s * beat / 2, 0.3 + rnd() * 0.2, mtof(m), 0.055 * energy * (0.7 + brightness * 0.5), 'pluck')
+    // Sustained harmony layer.
+    for (const c of chord) {
+      add(t0, chordLen + (preset.key === 'ambient' ? 1.2 : 0.25), mtof(cr + c),
+        0.075 * L.pad * (0.6 + brightness * 0.6), 'pad', waves.pad)
     }
+    // Bass: walking bass for jazz / lofi, otherwise a root pedal.
+    if (preset.key === 'jazz' || preset.key === 'lofi') {
+      const walk = [0, chord[1] || 4, 7, scale[Math.floor(rnd() * scale.length)]]
+      for (let b = 0; b < 4; b++) {
+        add(t0 + b * beat, beat * 0.9, mtof(cr - 12 + walk[b]), 0.11 * L.bass, 'bass', waves.bass)
+      }
+    } else {
+      add(t0, chordLen * 0.92, mtof(cr - 12), 0.12 * L.bass, 'bass', waves.bass)
+    }
+    // Melodic / arpeggio layer.
+    const arpStep = beat / preset.arpRate
+    const steps = Math.floor(chordLen / arpStep)
+    for (let s = 0; s < steps; s++) {
+      if (rnd() > 0.35 + energy * 0.45) continue
+      const m = rnd() > 0.72
+        ? cr + 12 + chord[Math.floor(rnd() * chord.length)]
+        : cr + 12 + scale[Math.floor(rnd() * scale.length)]
+      add(t0 + s * arpStep + swingShift(s), 0.26 + rnd() * 0.22, mtof(m),
+        0.055 * energy * (0.7 + brightness * 0.5) * L.pluck, 'pluck', waves.lead)
+    }
+    // Short rising fill before an important cut inside this bar.
     let hasAccent = false
-    for (let b = k * 4; b < k * 4 + 5; b++) if (accents.has(b)) { hasAccent = true; break }
+    for (let b = k * 4; b < k * 4 + 5; b++) if (accentBeats.has(b)) { hasAccent = true; break }
     if (hasAccent) {
       for (let j = 0; j < 3; j++) {
         add(t0 + chordLen - (3 - j) * beat / 4, 0.16,
-          mtof(cr + 12 + pent[(j + 1) % pent.length]), 0.075 * energy, 'pluck')
+          mtof(cr + 12 + scale[(j + 1) % scale.length]), 0.07 * energy * L.pluck, 'pluck', waves.lead)
       }
     }
   }
 
-  for (let i = 0; i < beats; i++) {
-    const t = i * beat
-    const strong = accents.has(i)
-    if (percussion > 0.15 && (i % 2 === 0 || percussion > 0.55 || strong)) {
-      add(t, 0.19, 1.0, 0.2 * percussion * (strong ? 1.25 : 1.0), 'kick')
-    }
-    if (percussion > 0.3) {
-      for (const h of [0, beat / 2]) {
-        if (rnd() < 0.55 + percussion * 0.4) {
-          add(t + h, 0.045, 1.0, 0.045 * percussion * (strong ? 1.3 : 1.0), 'hat')
+  // Drum grid (16 steps per 4/4 bar).
+  if (percussion > 0) {
+    const nbars = Math.floor(dur / chordLen) + 1
+    for (let k = 0; k < nbars; k++) {
+      const t0 = k * chordLen
+      for (const s of drum.kick) {
+        const strong = accentBeats.has(k * 4 + Math.floor(s / 4))
+        add(t0 + s * step + swingShift(s), 0.19, 1,
+          0.2 * percussion * L.kick * (strong ? 1.25 : 1), 'kick', 'sine')
+      }
+      for (const s of drum.snare) {
+        add(t0 + s * step + swingShift(s), 0.13, 1, 0.11 * percussion * L.snare, 'snare', 'sine')
+      }
+      if (percussion > 0.25) {
+        for (const s of drum.hat) {
+          if (rnd() < 0.5 + percussion * 0.45) {
+            const strong = accentBeats.has(k * 4 + Math.floor(s / 4))
+            add(t0 + s * step + swingShift(s), 0.045, 1,
+              0.04 * percussion * L.hat * (strong ? 1.25 : 1), 'hat', 'sine')
+          }
         }
       }
     }
@@ -122,20 +161,29 @@ function events(brief: MusicBrief, rnd: () => number): Ev[] {
 
 /** Synthesize a 16-bit mono WAV Blob plus the raw PCM for quality checks. */
 export function synthesize(brief: MusicBrief): SynthResult {
+  const preset = getPreset(brief.style)
   const dur = Number(brief.duration)
   const n = Math.floor(SR * dur)
   const buf = new Float64Array(n)
-  const rnd = lcg(stableSeed(brief.generation_prompt + String(brief.bpm)))
-  const ev = events(brief, rnd)
+  const seedText = [brief.generation_prompt, brief.bpm, brief.style, brief.duration,
+    brief.mode, brief.instrumentation.join(','), brief.no_drums, brief.swing].join('|')
+  const rnd = lcg(stableSeed(seedText))
+  const ev = events(brief, preset, rnd)
   let ei = 0
   let active: Act[] = []
   const noise = lcg(987654321)
+  const lpA = 0.35 + brief.brightness * 0.6
+  const baseLift = (preset.key === 'cinematic' || preset.key === 'electronic') ? 0.72 : 0.86
+  const vinyl = preset.key === 'lofi' ? 0.0035 : 0
+  const slowPad = preset.key === 'ambient' || preset.key === 'cinematic'
+  const pianoPluck = preset.key === 'piano' || preset.key === 'classical'
+  let lp = 0
 
   for (let i = 0; i < n; i++) {
     const t = i / SR
     while (ei < ev.length && ev[ei][0] <= t) {
-      const [start, length, freq, amp, kind] = ev[ei]
-      active.push([start, length, freq, amp, kind, 2 * Math.PI * freq / SR])
+      const [start, length, freq, amp, kind, wave] = ev[ei]
+      active.push([start, length, freq, amp, kind, wave, 2 * Math.PI * freq / SR])
       ei++
     }
     let v = 0.0
@@ -145,8 +193,9 @@ export function synthesize(brief: MusicBrief): SynthResult {
       if (age > a[1]) continue
       keep.push(a)
       const kind = a[4]
-      if (kind === 'hat') {
-        v += a[3] * (noise() * 2 - 1) * Math.pow(1 - age / a[1], 2)
+      if (kind === 'hat' || kind === 'snare') {
+        const decay = kind === 'hat' ? 2 : 3
+        v += a[3] * (noise() * 2 - 1) * Math.pow(1 - age / a[1], decay)
         continue
       }
       if (kind === 'kick') {
@@ -155,31 +204,28 @@ export function synthesize(brief: MusicBrief): SynthResult {
         v += a[3] * SIN[Math.floor(ph * TABLE) % TABLE] * Math.pow(1 - age / a[1], 2.2)
         continue
       }
-      const ph = (a[5] * i / (2 * Math.PI)) % 1.0
-      let s = SIN[Math.floor(ph * TABLE) % TABLE]
+      const ph = (a[6] * i / (2 * Math.PI)) % 1.0
+      const s = osc(a[5], ph)
       let env: number
-      if (kind === 'pad') {
-        s = s * 0.82 + SIN[Math.floor((ph * 2) % 1.0 * TABLE)] * 0.18
-        env = envelope(age, a[1], 0.35, 0.5)
-      } else if (kind === 'pluck') {
-        env = Math.pow(1 - age / a[1], 1.7)
-      } else {
-        env = envelope(age, a[1], 0.02, 0.12)
-      }
+      if (kind === 'pad') env = envelope(age, a[1], slowPad ? 1.2 : 0.35, slowPad ? 1.5 : 0.5)
+      else if (kind === 'pluck') env = Math.pow(1 - age / a[1], pianoPluck ? 2.4 : 1.7)
+      else env = envelope(age, a[1], 0.02, 0.12)
       v += a[3] * s * env
     }
     active = keep
-    buf[i] = v * (0.86 + 0.14 * Math.min(1.0, t / Math.max(dur * 0.55, 1)))
+    const lift = baseLift + (1 - baseLift) * Math.min(1.0, t / Math.max(dur * 0.55, 1))
+    const raw = v * lift + (vinyl ? vinyl * (noise() * 2 - 1) : 0)
+    lp += lpA * (raw - lp)  // brightness-dependent one-pole low pass
+    buf[i] = lp
   }
 
-  const fade = Math.floor(SR * 0.7)
+  const fade = Math.floor(SR * preset.tail)
   for (let i = 0; i < Math.min(fade, n); i++) {
     const k = i / fade
     buf[i] *= k
     buf[n - 1 - i] *= k
   }
-  let peak = 0
-  let sumSq = 0
+  let peak = 0, sumSq = 0
   for (let i = 0; i < n; i++) { const x = Math.abs(buf[i]); if (x > peak) peak = x; sumSq += buf[i] * buf[i] }
   if (!peak) peak = 1.0
   const gain = peak > 0.88 ? 0.88 / peak : 1.0
@@ -202,9 +248,8 @@ export function synthesize(brief: MusicBrief): SynthResult {
     bytes[2 * i] = val & 0xff
     bytes[2 * i + 1] = (val >> 8) & 0xff
   }
-  const blob = new Blob([buffer], { type: 'audio/wav' })
   return {
-    blob,
+    blob: new Blob([buffer], { type: 'audio/wav' }),
     pcm,
     quality: {
       duration: Math.round(dur * 100) / 100,

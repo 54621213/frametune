@@ -9,9 +9,10 @@ import type { AnalysisResponse, InputType, Job, MusicBrief, Stage, TrackEvent, V
 const EXAMPLES = [
   '日落海边、慢镜头、安静但有希望感',
   '旅行 vlog，轻快自由，有旅途感',
-  '咖啡店探店，温暖轻松的生活化氛围',
-  '城市快剪，节奏明快、有推进感',
+  '城市快剪，电子风格，节奏明快有推进感',
+  '咖啡店探店，爵士乐，时长 45 秒',
 ]
+const FIX_EXAMPLES = ['换成爵士风格', '时长改成 45 秒', '节奏再轻快一点', '用钢琴独奏，不要鼓']
 const SCENE_WORDS = ['海边', '旅行', '山景', '天空', '日落', '城市', '漫步', '咖啡', '做饭', '探店',
   '开箱', '宠物', '人物', '慢镜头', '延时', '食物', '室内', '森林', '夜景', '公路']
 const RATING_KEYS = [
@@ -190,7 +191,7 @@ export default function App() {
           </div>
           <div className="valueGrid">
             <div className="card"><b>看得懂画面</b><p>抽取关键帧、检测镜头切换，识别场景、情绪与节奏密度。</p></div>
-            <div className="card"><b>不用懂音乐</b><p>没有 BPM、乐器、段落结构这些专业参数，一句话就能改。</p></div>
+            <div className="card"><b>自然语言控制</b><p>可指定音乐风格、时长与配器，也可用一句话修改生成结果。</p></div>
             <div className="card"><b>围绕节奏匹配</b><p>在重要切换与情绪转折处形成呼应，而不是机械地卡每一个点。</p></div>
           </div>
           <p className="privacy">隐私优先：视频仅在浏览器本地抽帧分析，原文件不会上传；可随时删除项目数据。</p>
@@ -202,7 +203,7 @@ export default function App() {
           <h2>{inputType === 'video' ? '上传一段视频' : '描述画面或想要的音乐感觉'}</h2>
           <p className="hint">{inputType === 'video'
             ? '支持 MP4 / MOV / WebM，建议 15–60 秒。系统会先在本地抽取关键帧、检测镜头切换，再生成配乐。'
-            : '不用填写任何音乐参数，像跟朋友描述画面一样说就可以。'}</p>
+            : '描述画面或氛围即可；也可以直接指定音乐风格、时长与配器，例如「爵士乐，时长 45 秒，用钢琴」。'}</p>
           {inputType === 'video' ? (
             <>
               <label className="drop" onDragOver={e => e.preventDefault()}
@@ -246,8 +247,8 @@ export default function App() {
 
       {stage === 'analysis' && analysis && brief && (
         <main>
-          <h2>我们是这样理解这段画面的</h2>
-          <p className="hint">用普通语言展示，允许你用一句话纠正；不展示 BPM、乐器等专业参数。</p>
+          <h2>画面理解与配乐设定</h2>
+          <p className="hint">展示场景、情绪与镜头节奏的解析结果，以及本次生成采用的参数；可用一句话修改。</p>
           <div className="twoCol">
             <div className="card">
               <h3>场景与情绪摘要</h3>
@@ -274,6 +275,18 @@ export default function App() {
               ) : null}
             </div>
             <div className="card">
+              <h3>当前配乐设定</h3>
+              <div className="settingGrid">
+                <span>音乐时长 <b>{brief.duration}s</b></span>
+                <span>音乐风格 <b>{brief.style_label}</b></span>
+                <span>配器 <b>{brief.instrumentation.join('、') || '—'}</b></span>
+                <span>速度 <b>{brief.bpm} BPM</b></span>
+                <span>情绪基调 <b>{brief.mood}</b></span>
+                <span>节奏 <b>{brief.shot_density_label}</b></span>
+              </div>
+              {brief.intent_matched.length
+                ? <div className="tagRow">{brief.intent_matched.map((x, i) => <span className="tag" key={i}>{x}</span>)}</div>
+                : null}
               <h3>配乐方向</h3>
               <p className="summary">{brief.generation_prompt}</p>
               <button className="link" onClick={() => setShowPrompt(!showPrompt)}>
@@ -282,7 +295,9 @@ export default function App() {
               {showPrompt ? <pre className="promptBox">{brief.generation_prompt}</pre> : null}
               <h3>用一句话纠正</h3>
               <textarea value={correction} onChange={e => setCorrection(e.target.value)} rows={2}
-                placeholder="例如：节奏再轻快一点 / 不要太忧伤 / 后半段更有推进感" />
+                placeholder="例如：换成爵士风格 / 时长改成 45 秒 / 节奏再轻快一点" />
+              <div className="examples">{FIX_EXAMPLES.map(e =>
+                <button className="chip" key={e} onClick={() => setCorrection(e)}>{e}</button>)}</div>
               <button className="secondary" disabled={busy || !correction.trim()} onClick={applyCorrection}>更新理解方向</button>
               <div className="spacer" />
               <button className="primary wide" onClick={() => generate()}>生成音乐</button>
@@ -369,10 +384,10 @@ export default function App() {
               <div className="card">
                 <h3>想改哪里？用一句话说</h3>
                 <textarea value={correction} onChange={e => setCorrection(e.target.value)} rows={3}
-                  placeholder="节奏再轻快一点 / 不要太忧伤 / 后半段更有推进感 / 更安静柔和" />
+                  placeholder="换成爵士风格 / 时长改成 45 秒 / 节奏再轻快一点 / 更安静柔和" />
                 <button className="primary wide" disabled={busy} onClick={regenerate}>重新生成新版本</button>
                 <div className="examples"><span className="muted">常见修改：</span>
-                  {['更轻快一点', '不要太忧伤', '后半段更有推进感', '更安静柔和'].map(e =>
+                  {FIX_EXAMPLES.map(e =>
                     <button className="chip" key={e} onClick={() => setCorrection(e)}>{e}</button>)}
                 </div>
               </div>

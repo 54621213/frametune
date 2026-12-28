@@ -31,6 +31,13 @@ export interface MusicBrief {
   provider: string
   prompt_version: string
   scene_text: string
+  style: string
+  style_label: string
+  instrumentation: string[]
+  intent_matched: string[]
+  no_drums: boolean
+  swing: number
+  duration_source: 'user' | 'video' | 'default'
 }
 export interface AnalysisResponse {
   analysis: {

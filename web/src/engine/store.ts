@@ -186,7 +186,9 @@ export const store = {
       id: newId('an_'), shot_list: a.shot_list || [], shot_density: a.shot_density || 0,
       visual_tags: a.visual_tags || [], scene_summary: refined.scene_summary,
       mood_timeline: refined.mood_timeline, accent_cuts: a.accent_cuts || [],
-      duration: a.duration || 30,
+      // Text-only input has no real video duration: let the planner use its
+      // 30 s default (or an explicit "N 秒" from the prompt) instead.
+      duration: (a.shot_list && a.shot_list.length) ? (a.duration || 30) : 0,
       // Data URLs render directly in <img>; no server-side frame storage needed.
       frame_urls: a.frames || [], created_at: now(),
     }
