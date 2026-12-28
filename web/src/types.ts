@@ -17,6 +17,8 @@ export interface VideoUnderstanding {
 export interface MusicBrief {
   normalized_brief: string
   generation_prompt: string
+  cloud_prompt?: string
+  cloud_bpm?: number
   bpm: number
   mode: string
   mood: string

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { api, audioSrc, downloadAudio } from './api'
 import { analyzePhotos, readPhoto, MAX_IMAGES, type Photo } from './analysis/images'
 import { probeAce, setSpaceToken } from './engine/ace'
-import { captionFor, getProvider } from './engine/providers'
+import { getProvider, isTrial, promptFor, siteProxy } from './engine/providers'
+import { previewCorrection } from './engine/store'
 import { analyzeVideo } from './analysis/video'
 import { Steps } from './components/Steps'
 import { Player } from './components/Player'
@@ -11,6 +12,7 @@ import { PROVIDERS, loadSettings, probeProxy, saveSettings, type ProviderSetting
 import type { AnalysisResponse, InputType, Job, MusicBrief, Stage, TrackEvent, Version, VideoUnderstanding } from './types'
 
 const EXAMPLES = [
+  '晨雾中的江南水乡，古琴和手碟交替，后半段加入非洲复节奏',
   '日落海边、慢镜头、安静但有希望感',
   '水墨国风，古筝与笛子，无鼓，后半段渐强',
   '城市快剪，电子风格，节奏明快有推进感',
@@ -54,16 +56,35 @@ export default function App() {
   const [settings, setSettings] = useState<ProviderSettings>(() => loadSettings())
   const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null)
   const timer = useRef<number | null>(null)
+  const probeId = useRef(0)
+  const trial = isTrial(settings.provider)
+  const openStyle = trial || settings.provider === 'ace-public'
+  const planned = pid && brief && correction.trim() ? previewCorrection(pid, correction.trim()) : brief
+  const fullPrompt = planned ? promptFor(planned, settings.provider) : ''
+  const tooLong = trial && fullPrompt.length > 999
+  const blocked = trial && (!probe?.ok || tooLong)
 
   const updateSettings = (next: ProviderSettings) => {
+    probeId.current++
     setSettings(next)
     saveSettings(next)
     setProbe(null)
   }
   const testProxy = async () => {
+    const id = ++probeId.current
     setProbe({ ok: false, message: '正在检测…' })
-    setProbe(settings.provider === 'ace-public' ? await probeAce() : await probeProxy(settings.base))
+    const result = settings.provider === 'ace-public' ? await probeAce() : await probeProxy(trial ? siteProxy : settings.base, settings.provider)
+    if (id === probeId.current) setProbe(result)
   }
+  useEffect(() => {
+    if (trial && job?.status !== 'running') void testProxy()
+    return () => { probeId.current++ }
+  }, [settings.provider, job?.status])
+  const trialStatus = trial && <div aria-live="polite">
+    <p className={'hint ' + (probe?.ok ? 'okText' : '')}>{probe?.message || '正在查询站点试用额度…'}</p>
+    {tooLong && <p className="hint errText">完整提示词共 {fullPrompt.length} 个字符，请精简至 999 个以内。</p>}
+    <button className="link" onClick={testProxy}>刷新额度</button>
+  </div>
 
   const refreshEvents = async (id: string) => {
     try { setEvents((await api.events(id)).events) } catch { /* non-blocking */ }
@@ -146,7 +167,7 @@ export default function App() {
   }
 
   const generate = async (corr = '') => {
-    if (!pid || busy) return
+    if (!pid || busy || blocked) return
     setError(''); setBusy(true)
     try {
       const g = await api.generate(pid, corr, settings.provider)
@@ -235,11 +256,11 @@ export default function App() {
                 {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
               </select>
             </label>
-            {settings.provider === 'local' || settings.provider === 'ace-public' ? null : <label>代理地址
+            {settings.provider === 'local' || openStyle ? null : <label>代理地址
               <input value={settings.base} onChange={e => updateSettings({ ...settings, base: e.target.value })}
                 placeholder="https://your-worker.workers.dev" />
             </label>}
-            {settings.provider !== 'local' && <button className="secondary" onClick={testProxy}>测试连接</button>}
+            {settings.provider !== 'local' && <button className="secondary" onClick={testProxy}>{trial ? '刷新额度' : '测试连接'}</button>}
           </div>
           <p className="hint">{PROVIDERS.find(p => p.id === settings.provider)?.notes}</p>
           {settings.provider === 'ace-public' && <label className="hf">Hugging Face 令牌（可选，仅本页内存）
@@ -247,7 +268,7 @@ export default function App() {
               onChange={e => { setHfToken(e.target.value); setSpaceToken(e.target.value); setProbe(null) }} />
             <span>匿名请求可能受限。可使用个人免费账号的 <a target="_blank" rel="noopener noreferrer" href="https://huggingface.co/settings/tokens">Spaces 调用令牌</a>。仅使用免费账户，额度以平台为准。清空输入框或刷新即可移除。</span>
           </label>}
-          {probe ? <p className={'hint ' + (probe.ok ? 'okText' : 'errText')}>{probe.message}</p> : null}
+          {probe || trial ? <p role="status" className={'hint ' + (probe?.ok ? 'okText' : trial ? '' : 'errText')}>{probe?.message || '正在查询站点试用额度…'}</p> : null}
         </div>
       ) : null}
       {error ? <div className="error" role="alert">{error}<button onClick={() => setError('')}>✕</button></div> : null}
@@ -389,9 +410,9 @@ export default function App() {
               <h3>当前配乐设定</h3>
               <div className="settingGrid">
                 <span>音乐时长 <b>{brief.duration}s</b></span>
-                <span>音乐风格 <b>{brief.style_label}</b></span>
-                <span>配器 <b>{brief.instrumentation.join('、') || '—'}</b></span>
-                <span>速度 <b>{brief.bpm} BPM</b></span>
+                <span>音乐风格 <b>{openStyle ? '按描述自由编曲' : brief.style_label}</b></span>
+                <span>配器 <b>{openStyle ? '遵循创作要求' : brief.instrumentation.join('、') || '—'}</b></span>
+                <span>速度 <b>{openStyle && !brief.cloud_bpm ? '模型决定' : brief.bpm + ' BPM'}</b></span>
                 <span>情绪基调 <b>{brief.mood}</b></span>
                 <span>节奏 <b>{brief.shot_density_label}</b></span>
               </div>
@@ -399,11 +420,11 @@ export default function App() {
                 ? <div className="tagRow">{brief.intent_matched.map((x, i) => <span className="tag" key={i}>{x}</span>)}</div>
                 : null}
               <h3>配乐方向</h3>
-              <p className="summary">{brief.generation_prompt}</p>
+              <p className="summary">{openStyle ? '保留原文和每轮修改，后写的要求优先。画面色调和转场只作参考。' : brief.generation_prompt}</p>
               <button className="link" onClick={() => setShowPrompt(!showPrompt)}>
                 {showPrompt ? '收起完整提示词' : '查看完整生成提示词'}
               </button>
-              {showPrompt ? <pre className="promptBox">{settings.provider === 'ace-public' ? captionFor(brief) : brief.generation_prompt}</pre> : null}
+              {showPrompt ? <pre className="promptBox">{fullPrompt}</pre> : null}
               <h3>用一句话纠正</h3>
               <textarea value={correction} onChange={e => setCorrection(e.target.value)} rows={2}
                 placeholder="例如：换成爵士风格 / 时长改成 45 秒 / 节奏再轻快一点" />
@@ -417,10 +438,11 @@ export default function App() {
                 </select>
               </label>
               <p className="hint">{getProvider(settings.provider).notes}</p>
-              {settings.provider !== 'local' && <button className="link" onClick={() => {setShowSettings(true); window.scrollTo(0,0)}}>
+              {trialStatus}
+              {!trial && settings.provider !== 'local' && <button className="link" onClick={() => {setShowSettings(true); window.scrollTo(0,0)}}>
                 {settings.provider === 'ace-public' ? '配置个人免费额度或测试连接' : '配置代理地址'}
               </button>}
-              <button className="primary wide" disabled={busy} onClick={() => generate(correction.trim())}>
+              <button className="primary wide" disabled={busy || blocked} onClick={() => generate(correction.trim())}>
                 {correction.trim() ? '应用修改并生成音乐' : '生成音乐'}
               </button>
             </div>
@@ -444,7 +466,8 @@ export default function App() {
           </div>
           {job?.status === 'failed' ? <>
             <p className="hint errText">{job.error}</p>
-            <button className="primary" disabled={busy} onClick={() => generate()}>重试生成</button>
+            {trialStatus}
+            <button className="primary" disabled={busy || blocked} onClick={() => generate()}>{trial ? '重新提交（再预留 1 次）' : '重试生成'}</button>
             {settings.provider !== 'local' && <button className="secondary" disabled={busy}
               onClick={() => { updateSettings({ ...settings, provider: 'local' }); setStage('analysis'); setError('') }}>切换到本地合成</button>}
           </> : null}
@@ -470,7 +493,7 @@ export default function App() {
                   <Player src={audioSrc(v.asset_id)} onPlayed={onPlayed} />
                   <div className="miniGrid">
                     <span>时长 <b>{v.duration}s</b></span>
-                    <span>节拍 <b>{v.bpm} BPM</b></span>
+                    <span>{v.quality_report?.audio_quality_checks?.source === 'upstream' ? '本地参考速度' : '节拍'} <b>{v.bpm} BPM</b></span>
                     <span>格式 <b>{(v.asset?.format || 'wav').toUpperCase()}</b></span>
                     <span>大小 <b>{v.asset ? (v.asset.size / 1024 / 1024).toFixed(2) + ' MB' : '—'}</b></span>
                     <span>生成方式 <b>{getProvider(String(v.quality_report?.generation?.provider ?? 'local')).label}</b></span>
@@ -515,7 +538,8 @@ export default function App() {
                 <h3>想改哪里？用一句话说</h3>
                 <textarea value={correction} onChange={e => setCorrection(e.target.value)} rows={3}
                   placeholder="换成爵士风格 / 时长改成 45 秒 / 节奏再轻快一点 / 更安静柔和" />
-                <button className="primary wide" disabled={busy} onClick={regenerate}>重新生成新版本</button>
+                {trialStatus}
+                <button className="primary wide" disabled={busy || blocked} onClick={regenerate}>重新生成新版本</button>
                 <div className="examples"><span className="muted">常见修改：</span>
                   {FIX_EXAMPLES.map(e =>
                     <button className="chip" key={e} onClick={() => setCorrection(e)}>{e}</button>)}
