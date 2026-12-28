@@ -1,5 +1,5 @@
 export type Stage = 'landing' | 'create' | 'analysis' | 'generation' | 'result'
-export type InputType = 'video' | 'text'
+export type InputType = 'video' | 'images' | 'text'
 
 export interface Shot { index: number; start: number; end: number; confidence: number }
 export interface VideoUnderstanding {
@@ -35,9 +35,12 @@ export interface MusicBrief {
   style_label: string
   instrumentation: string[]
   intent_matched: string[]
+  contour: 'build' | 'ease' | 'steady'
+  exclusions: string[]
+  details: string[]
   no_drums: boolean
   swing: number
-  duration_source: 'user' | 'video' | 'default'
+  duration_source: 'user' | 'video' | 'images' | 'default'
 }
 export interface AnalysisResponse {
   analysis: {

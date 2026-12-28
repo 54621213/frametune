@@ -47,5 +47,5 @@ export async function downloadAudio(pid: string, v: Version) {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  await api.feedback(pid, { event_type: 'download_clicked', version_id: v.id, format: 'wav' })
+  await api.feedback(pid, { event_type: 'download_clicked', version_id: v.id, format: v.asset?.format || 'wav' })
 }
