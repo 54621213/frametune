@@ -1,6 +1,6 @@
 # 评测体系
 
-对应 PRD 第 11 节。实现位于 `eval/metrics.py`，服务端生成后自动调用并写入 `quality_reports`。
+对应 PRD 第 11 节。线上静态版的浏览器实现位于 `web/src/engine/quality.ts`；下述 `eval/metrics.py` 为 Python 参考实现与实验脚本所用，指标定义一致。
 
 ## 自动化指标
 

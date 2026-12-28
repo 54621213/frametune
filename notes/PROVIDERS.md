@@ -1,6 +1,6 @@
 # Provider 接入与供应商策略
 
-对应 PRD 第 10 节：第一阶段只接一个主供应商，但通过 Adapter 保持可替换。
+对应 PRD 第 10 节：第一阶段只接一个主供应商，但通过 Adapter 保持可替换。当前线上静态版使用 `web/src/engine/styles.ts` 的风格预设与 `synthesis.ts` 合成；下述 `server/providers/` 为 Python 参考实现的适配器骨架。
 
 ## 当前 Provider
 
