@@ -41,8 +41,8 @@ export async function probeAce() {
 export function aceInputs(params: Parameter[], caption: string, bpm: number, duration: number, mode: string) {
   const fields: Record<string, unknown> = {
     'Song Description': '', Prompt: caption, Lyrics: '[Instrumental]',
-    'BPM (optional)': bpm, 'Key Signature (optional)': mode === 'minor' ? 'A minor' : 'C major',
-    'Time Signature (optional)': '4', 'Audio Duration (seconds)': duration, 'batch size': 1,
+    'BPM (optional)': bpm, 'Key Signature (optional)': mode ? (mode === 'minor' ? 'A minor' : 'C major') : '',
+    'Time Signature (optional)': '', 'Audio Duration (seconds)': duration, 'batch size': 1,
     'Audio Codes': '', 'Audio Format': 'mp3', Thinking: false,
   }
   for (const label of ['Prompt', 'Lyrics', 'BPM (optional)', 'Audio Duration (seconds)', 'batch size', 'Audio Format']) {

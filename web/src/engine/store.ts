@@ -13,7 +13,7 @@ import { beatAlignmentScore, qualityReport, tempoStability } from './quality'
 import { deleteAudio, ensureAudioUrl, putAudio } from './idb'
 import { generateAce } from './ace'
 import { checkPhoto } from '../analysis/images'
-import { captionFor, generateRemote, getProvider, loadSettings } from './providers'
+import { generateRemote, getProvider, isTrial, loadSettings, promptFor, siteProxy } from './providers'
 
 const KEY = 'frametune_state_v1'
 const TERMS_VERSION = 'mvp-local-v1'
@@ -91,7 +91,7 @@ function detail(p: ProjectRow): Project {
   }
 }
 
-function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBrief {
+function plan(p: ProjectRow, userPrompt: string, correction: string) {
   const a: AnalysisLike = p.analysis ? {
     photos: p.input_type === 'images',
     duration: p.analysis.duration,
@@ -104,6 +104,16 @@ function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBri
   } : {}
   const history = [...(p.corrections || []), correction].filter(Boolean)
   const brief = buildBrief(a, userPrompt, history, loadSettings().provider)
+  return { brief, history }
+}
+
+export function previewCorrection(pid: string, correction: string) {
+  const p = project(pid)
+  return plan(p, p.brief_user_prompt, correction).brief
+}
+
+function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBrief {
+  const { brief, history } = plan(p, userPrompt, correction)
   p.corrections = history
   p.brief = brief
   p.brief_user_prompt = userPrompt
@@ -149,15 +159,14 @@ async function produce(brief: MusicBrief, providerId: string, latency: number,
   const settings = loadSettings()
   const info = getProvider(providerId)
   const remote = providerId !== 'local'
-  if (remote && providerId !== 'ace-public' && !settings.base) throw new Error('未配置生成代理地址，请在「生成服务」中设置')
+  const base = isTrial(providerId) ? siteProxy : settings.base
+  if (remote && providerId !== 'ace-public' && !base) throw new Error('未配置生成代理地址，请在「生成服务」中设置')
 
   if (remote) {
+    const prompt = promptFor(brief, providerId)
     const r = providerId === 'ace-public'
-      ? await generateAce(captionFor(brief), brief.bpm, brief.duration, brief.mode, n => onProgress?.(n, 'running'))
-      : await generateRemote({
-      base: settings.base, provider: providerId, brief,
-      prompt: brief.generation_prompt, onProgress,
-    })
+      ? await generateAce(prompt, brief.cloud_bpm ?? 0, brief.duration, '', n => onProgress?.(n, 'running'))
+      : await generateRemote({ base, provider: providerId, brief, prompt, onProgress })
     const extra = { provider: providerId, model: info.label, cost: null, latency,
       task_id: r.taskId, track_id: r.trackId, duration: r.duration, format: r.format }
     return {
@@ -199,7 +208,7 @@ async function work(jid: string, pid: string, brief: MusicBrief) {
     out.report.generation = { ...(out.report.generation || {}), latency }
     const v: Version = {
       id: versionId, version_no: versionNo, bpm: brief.bpm, duration: out.duration,
-      prompt_snapshot: job.provider === 'ace-public' ? captionFor(brief) : brief.generation_prompt, asset_id: assetId, created_at: now(),
+      prompt_snapshot: promptFor(brief, job.provider), asset_id: assetId, created_at: now(),
       asset: { id: assetId, size: out.blob.size, format: out.format, duration: out.duration },
       quality_report: out.report, license: out.license,
     }

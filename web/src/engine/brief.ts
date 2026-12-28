@@ -6,7 +6,7 @@ import type { MusicBrief, Shot } from '../types'
 import { positive, drum, resolveIntent, STYLE_LABELS, type StyleKey } from './intent'
 import { getPreset } from './styles'
 
-export const PROMPT_VERSION = 'v3-visual'
+export const PROMPT_VERSION = 'v4-cloud'
 
 const BRIGHT = ['轻快', '欢快', '明亮', '温暖', '希望', '治愈', '阳光', '开朗', '愉悦', '自由', '轻松', '可爱', '鲜活']
 const MELAN = ['忧伤', '安静', '孤独', '沉思', '电影感', '氛围', '舒缓', '深情', '怀旧', '克制', '空灵', '低落', '暗调', '静谧', '冷色调', '悲伤', '悬疑', '低饱和']
@@ -130,8 +130,23 @@ export function buildBrief(analysis: AnalysisLike = {}, userPrompt = '', correct
     `画面内容：${sceneText.replace(/。$/, '')}。情绪基调：${mood}（${mode === 'major' ? '明亮大调' : '内敛小调'}），速度 ${bpm} BPM。` +
     `${densityText}；${energyText}。${accentText}。${exclusions.length ? '不使用' + exclusions.join('、') + '。' : ''}不要人声，结尾自然收束，可做淡出。整体节奏感受：${label}。`
 
+  // The local preset is a rendering choice, not a constraint on the model.
+  const revisions = edits.map(x => x.trim()).filter(Boolean)
+  const cloudBpm = intent.bpm || (intent.tempoDelta ? bpm : undefined)
+  const cloudPrompt = [
+    '原创纯器乐配乐，约 ' + Math.round(duration) + ' 秒，无人声，结尾自然收束。',
+    userPrompt.trim(),
+    revisions.length ? '依次修改，冲突时以最后一次为准。' : '',
+    ...revisions.map((x, i) => (i + 1) + '. ' + x),
+    cloudBpm ? '目标速度 ' + cloudBpm + ' BPM。' : '',
+    shots.length && visuals ? '画面参考（以创作要求为先）' + visuals + '。' : '',
+    shots.length > 1 ? densityText + '。' + accentText + '。' : '',
+    !userPrompt.trim() && !revisions.length ? energyText + '。' : '',
+  ].filter(Boolean).join('\n')
+
   return {
     normalized_brief: normalized,
+    cloud_prompt: cloudPrompt, cloud_bpm: cloudBpm,
     generation_prompt: generationPrompt,
     bpm, mode, mood,
     energy: r2(energy), brightness: r2(brightness), percussion: r2(percussion),

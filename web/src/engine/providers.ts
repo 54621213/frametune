@@ -21,12 +21,16 @@ export interface ProviderInfo {
 
 export const PROVIDERS: ProviderInfo[] = [
   { id: 'local', label: '本地程序化合成', description: '浏览器内生成，无网络请求', notes: '离线可用；音色为程序化器乐模板' },
+  { id: 'kie', label: 'Kie.ai · 站点试用', description: 'V6 器乐生成', notes: '将原文和修改要求作为风格描述发送给 Kie.ai。每次提交预留 1 次全站共享额度，无需填写密钥。' },
+  { id: 'musicgpt', label: 'MusicGPT · 站点试用', description: 'MusicAI 器乐生成', notes: '将原文和修改要求发送给 MusicGPT，时长由模型决定。每次提交预留 1 次全站共享额度。' },
   { id: 'ace-public', label: 'ACE-Step 1.5 · 免费额度', description: 'Hugging Face 官方公开空间', notes: '仅发送配乐提示词与音乐参数。免费额度、排队和访问限制由 Hugging Face 决定，失败不会自动转到付费服务。' },
   { id: 'suno-gateway', label: 'Suno 网关', description: '经代理调用授权 REST 网关', notes: '需自备授权网关，费用按服务商条款执行' },
   { id: 'ace-step', label: 'ACE-Step · 自部署网关', description: '经代理调用 ACE-Step 模型', notes: '需另行部署代理并配置上游服务' },
 ]
 
 export const getProvider = (id: string) => PROVIDERS.find(p => p.id === id) || PROVIDERS[0]
+export const isTrial = (id: string) => id === 'kie' || id === 'musicgpt'
+export const siteProxy = 'https://frametune-proxy.vercel.app'
 
 export interface RemoteTask {
   task_id: string
@@ -88,13 +92,20 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 /** Health check used by the settings panel; never exposes upstream keys. */
-export async function probeProxy(base: string): Promise<{ ok: boolean; provider?: string; message: string }> {
+export async function probeProxy(base: string, provider: string): Promise<{ ok: boolean; message: string }> {
   if (!base) return { ok: false, message: '未配置代理地址' }
   try {
     const r = await fetch(baseOf(base) + '/health', { signal: AbortSignal.timeout(8000) })
     if (!r.ok) return { ok: false, message: `代理返回 HTTP ${r.status}` }
-    const d = await r.json() as { provider?: string; configured?: boolean }
-    return { ok: true, provider: d.provider, message: d.configured ? '代理就绪，密钥已配置' : '代理在线，但未配置上游密钥' }
+    const d = await r.json() as { providers?: Record<string,boolean>; remaining?: Record<string,number>; enabled?: Record<string,boolean>; configured?: boolean }
+    if (isTrial(provider)) {
+      const n = d.remaining?.[provider] ?? 0
+      if (d.providers?.[provider] && n > 0) return { ok: true, message: '全站试用还剩 ' + n + ' 次，最终以提交时为准。' }
+      const reason = d.enabled?.[provider] ? '试用次数已用完' : '暂未开放试用'
+      return { ok: false, message: getProvider(provider).label.split(' · ')[0] + ' ' + reason + '。可切换到 ACE-Step 或本地合成。' }
+    }
+    const ok = !!(d.providers?.[provider] ?? d.configured)
+    return { ok, message: ok ? '代理就绪，服务已配置' : '代理在线，所选服务未配置' }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : '代理不可达' }
   }
@@ -125,6 +136,12 @@ const EN: Record<string, string> = {
   高反差:'dramatic', 紧张:'tense', 动感:'energetic', 悬疑:'suspenseful', 低饱和:'muted',
 }
 const translate = (x: string) => EN[x] || x
+export function promptFor(b: MusicBrief, provider: string) {
+  if (provider === 'local' || !b.cloud_prompt) return b.generation_prompt
+  if (provider === 'ace-public') return ['Original instrumental background score', b.cloud_prompt,
+    ...b.exclusions.map(x => 'no ' + translate(x)), 'no vocals'].join('\n')
+  return b.cloud_prompt
+}
 export function captionFor(b: MusicBrief) {
   const contour = { build: 'sparse intro, gradual crescendo into the second half',
     ease: 'gradually thin out and soften in the second half', steady: 'steady dynamics with space for dialogue' }
@@ -156,16 +173,21 @@ export function briefToRequest(brief: MusicBrief, prompt: string) {
 }
 
 const MAX_POLLS = 180
-const POLL_MS = 2000
+const POLL_MS = 3000
 
 /** Submit, poll and download the finished audio as a Blob. */
 export async function generateRemote(o: GenerateOptions): Promise<RemoteResult> {
   const base = baseOf(o.base)
   if (!base) throw new Error('未配置代理地址')
+  const trial = isTrial(o.provider)
+  if (trial && o.prompt.length > 999) throw new Error('完整提示词超过 999 个字符，请精简描述后再试。未提交生成。')
+  const payload = trial
+    ? { prompt: o.prompt, duration: Math.round(o.brief.duration), exclude: o.brief.exclusions.map(translate) }
+    : briefToRequest(o.brief, o.prompt)
   const submitted = await req<{ task_id: string }>(base + '/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ provider: o.provider, ...briefToRequest(o.brief, o.prompt) }),
+    body: JSON.stringify({ provider: o.provider, ...payload }),
     signal: o.signal,
   })
   const taskId = submitted.task_id
