@@ -1,7 +1,7 @@
 /** Local state engine: browser-side replacement for db.py / api.py / jobs.py.
  *  The method shapes match the former REST API exactly, so the UI is unchanged.
  *  Metadata lives in localStorage; WAV blobs live in IndexedDB (see idb.ts).
- *  Nothing ever leaves the device. */
+ *  Only remote providers send music directions off-device. */
 import type {
   AnalysisResponse, InputType, Job, MusicBrief, Project, QualityReport,
   TrackEvent, Version, VideoUnderstanding,
@@ -11,7 +11,9 @@ import { refine } from './visual'
 import { synthesize } from './synthesis'
 import { beatAlignmentScore, qualityReport, tempoStability } from './quality'
 import { deleteAudio, ensureAudioUrl, putAudio } from './idb'
-import { generateRemote, getProvider, loadSettings } from './providers'
+import { generateAce } from './ace'
+import { checkPhoto } from '../analysis/images'
+import { captionFor, generateRemote, getProvider, loadSettings } from './providers'
 
 const KEY = 'frametune_state_v1'
 const TERMS_VERSION = 'mvp-local-v1'
@@ -37,6 +39,7 @@ interface ProjectRow {
   assets: AssetRow[]
   analysis: AnalysisRow | null
   brief: MusicBrief | null
+  corrections?: string[]
   brief_user_prompt: string
   jobs: Record<string, Job>
   versions: Version[]
@@ -59,7 +62,7 @@ function load(): State {
 }
 let state: State = load()
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(state)) } catch { /* quota / private mode: keep in memory */ }
+  try { localStorage.setItem(KEY, JSON.stringify(state, (key, value) => key === 'frame_urls' ? [] : value)) } catch { /* quota / private mode: keep in memory */ }
 }
 function project(pid: string): ProjectRow {
   const p = state.projects[pid]
@@ -90,6 +93,7 @@ function detail(p: ProjectRow): Project {
 
 function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBrief {
   const a: AnalysisLike = p.analysis ? {
+    photos: p.input_type === 'images',
     duration: p.analysis.duration,
     shot_list: p.analysis.shot_list,
     shot_density: p.analysis.shot_density,
@@ -98,7 +102,9 @@ function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBri
     mood_timeline: p.analysis.mood_timeline,
     accent_cuts: p.analysis.accent_cuts,
   } : {}
-  const brief = buildBrief(a, userPrompt, correction, 'local')
+  const history = [...(p.corrections || []), correction].filter(Boolean)
+  const brief = buildBrief(a, userPrompt, history, loadSettings().provider)
+  p.corrections = history
   p.brief = brief
   p.brief_user_prompt = userPrompt
   save()
@@ -143,10 +149,12 @@ async function produce(brief: MusicBrief, providerId: string, latency: number,
   const settings = loadSettings()
   const info = getProvider(providerId)
   const remote = providerId !== 'local'
-  if (remote && !settings.base) throw new Error('未配置生成代理地址，请在「生成服务」中设置')
+  if (remote && providerId !== 'ace-public' && !settings.base) throw new Error('未配置生成代理地址，请在「生成服务」中设置')
 
   if (remote) {
-    const r = await generateRemote({
+    const r = providerId === 'ace-public'
+      ? await generateAce(captionFor(brief), brief.bpm, brief.duration, brief.mode, n => onProgress?.(n, 'running'))
+      : await generateRemote({
       base: settings.base, provider: providerId, brief,
       prompt: brief.generation_prompt, onProgress,
     })
@@ -191,7 +199,7 @@ async function work(jid: string, pid: string, brief: MusicBrief) {
     out.report.generation = { ...(out.report.generation || {}), latency }
     const v: Version = {
       id: versionId, version_no: versionNo, bpm: brief.bpm, duration: out.duration,
-      prompt_snapshot: brief.generation_prompt, asset_id: assetId, created_at: now(),
+      prompt_snapshot: job.provider === 'ace-public' ? captionFor(brief) : brief.generation_prompt, asset_id: assetId, created_at: now(),
       asset: { id: assetId, size: out.blob.size, format: out.format, duration: out.duration },
       quality_report: out.report, license: out.license,
     }
@@ -235,11 +243,12 @@ export const store = {
   addAsset: async (pid: string, file: File, duration: number) => {
     const p = project(pid)
     const fmt = (file.name.split('.').pop() || '').toLowerCase()
-    if (!['mp4', 'mov', 'm4v', 'webm'].includes(fmt)) throw new Error('unsupported video format (MP4 / MOV only)')
+    if (p.input_type === 'images') checkPhoto(file)
+    else if (!['mp4', 'mov', 'm4v', 'webm'].includes(fmt)) throw new Error('unsupported video format (MP4 / MOV only)')
     if (file.size > 200 * 1024 * 1024) throw new Error('file too large (max 200 MB)')
     if (duration > 300) throw new Error('video too long for MVP (max 300 s)')
     const id = newId('ast_')
-    p.assets.push({ id, kind: 'video', format: fmt, size: file.size, duration, created_at: now() })
+    p.assets.push({ id, kind: p.input_type === 'images' ? 'image' : 'video', format: fmt, size: file.size, duration, created_at: now() })
     p.status = 'uploaded'
     emit(p, 'upload_completed', { duration, size: file.size, format: fmt })
     return { id, duration, format: fmt, size: file.size }
@@ -260,6 +269,7 @@ export const store = {
       // Data URLs render directly in <img>; no server-side frame storage needed.
       frame_urls: a.frames || [], created_at: now(),
     }
+    p.corrections = []
     p.analysis = row
     const brief = saveBrief(p, userPrompt, correction)
     p.status = 'analyzed'
@@ -293,6 +303,7 @@ export const store = {
       emit(p, 'regeneration_requested', { comment: correction })
     }
     const providerId = provider || loadSettings().provider || 'local'
+    brief = { ...brief, provider: providerId }
     const jid = newId('job_')
     const job: Job = { id: jid, status: 'queued', provider: providerId,
       model: providerId === 'local' ? 'local-instrumental-v1' : getProvider(providerId).id,

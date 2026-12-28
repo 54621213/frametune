@@ -21,8 +21,9 @@ export interface ProviderInfo {
 
 export const PROVIDERS: ProviderInfo[] = [
   { id: 'local', label: '本地程序化合成', description: '浏览器内生成，无网络请求', notes: '离线可用；音色为程序化器乐模板' },
-  { id: 'suno-gateway', label: 'Suno 网关', description: '经代理调用授权 REST 网关', notes: '需配置网关密钥；按次计费，注册额度可用于联调' },
-  { id: 'ace-step', label: 'ACE-Step', description: '经代理调用 ACE-Step 模型', notes: 'Apache 2.0 可商用；支持精确时长，按秒计费' },
+  { id: 'ace-public', label: 'ACE-Step 1.5 · 免费额度', description: 'Hugging Face 官方公开空间', notes: '仅发送配乐提示词与音乐参数。免费额度、排队和访问限制由 Hugging Face 决定，失败不会自动转到付费服务。' },
+  { id: 'suno-gateway', label: 'Suno 网关', description: '经代理调用授权 REST 网关', notes: '需自备授权网关，费用按服务商条款执行' },
+  { id: 'ace-step', label: 'ACE-Step · 自部署网关', description: '经代理调用 ACE-Step 模型', notes: '需另行部署代理并配置上游服务' },
 ]
 
 export const getProvider = (id: string) => PROVIDERS.find(p => p.id === id) || PROVIDERS[0]
@@ -100,33 +101,47 @@ export async function probeProxy(base: string): Promise<{ ok: boolean; provider?
 }
 
 const STYLE_EN: Record<string, string> = {
-  default: 'soft instrumental, ambient pad, gentle arpeggio',
-  ambient: 'ambient, atmospheric, slow evolving textures',
-  piano: 'solo piano, minimal, intimate',
-  jazz: 'jazz, brushed drums, walking bass, warm piano',
-  lofi: 'lo-fi hip hop, mellow keys, dusty drums',
-  electronic: 'electronic, synth arpeggio, driving beat',
-  folk: 'acoustic folk, fingerstyle guitar, warm',
-  cinematic: 'cinematic score, strings, gradual build',
-  rock: 'rock, electric guitar, steady drums',
-  classical: 'chamber classical, strings, piano',
+  default: 'light acoustic underscore', ambient: 'ambient, spacious evolving textures',
+  piano: 'intimate piano score', jazz: 'jazz, syncopated swing, rich seventh chords',
+  lofi: 'lo-fi hip hop, mellow dusty texture', electronic: 'electronic, pulsing arpeggios',
+  folk: 'acoustic folk, intimate live room', cinematic: 'cinematic orchestral score, wide dynamics',
+  rock: 'rock, gritty riffs', classical: 'chamber classical, expressive legato',
+  guofeng: 'traditional Chinese instrumental, pentatonic ornaments',
+  bossa: 'bossa nova, gentle syncopation', synthwave: 'retro synthwave, analog textures',
+  funk: 'funk, tight syncopated groove', pop: 'modern pop, clear melodic motif',
+}
+const EN: Record<string, string> = {
+  钢琴:'piano', 电钢琴:'electric piano', 木吉他:'acoustic guitar', 电吉他:'electric guitar',
+  古筝:'guzheng', 古琴:'guqin', 二胡:'erhu', 琵琶:'pipa', 笛子:'dizi', 弦乐:'strings',
+  小提琴:'violin', 大提琴:'cello', 低音提琴:'double bass', 萨克斯:'saxophone', 笛:'flute',
+  贝斯:'bass', 轻打击:'light percussion', 轻鼓点:'subtle drums', 鼓组:'drums and percussion',
+  电子鼓:'drum machine', 柔和鼓组:'soft drums', 刷镲:'brushed cymbals', 定音鼓:'timpani',
+  合成器:'synth', 铺底合成器:'synth pad', 低音合成器:'synth bass', 长笛:'flute',
+  铜管:'brass', 木管:'woodwinds', 竖琴:'harp', 氛围音景:'soundscape', 琶音器:'arpeggiator',
+  拨弦:'plucked strings', 黑胶噪点:'vinyl texture', 静谧:'serene', 空灵:'ethereal',
+  明亮:'bright', 温暖:'warm', 冷色调:'cool', 暗调:'dark', 治愈:'soothing', 阳光:'sunny',
+  悲伤:'sad', 忧伤:'melancholic', 怀旧:'nostalgic', 安静:'quiet', 轻快:'upbeat', 开阔:'expansive',
+  自然:'organic', 希望:'hopeful', 鲜活:'vivid', 孤独:'lonely', 轻松:'relaxed', 舒缓:'calm',
+  高反差:'dramatic', 紧张:'tense', 动感:'energetic', 悬疑:'suspenseful', 低饱和:'muted',
+}
+const translate = (x: string) => EN[x] || x
+export function captionFor(b: MusicBrief) {
+  const contour = { build: 'sparse intro, gradual crescendo into the second half',
+    ease: 'gradually thin out and soften in the second half', steady: 'steady dynamics with space for dialogue' }
+  return ['Original instrumental background score', STYLE_EN[b.style], ...b.details, b.instrumentation.map(translate).join(', '),
+    b.mood.split('、').map(translate).join(', '), b.bpm + ' BPM', b.mode + ' key',
+    b.energy < 0.45 ? 'delicate' : b.energy > 0.7 ? 'energetic' : 'balanced dynamics',
+    contour[b.contour], b.accent_times.length ? 'subtle transitions near ' + b.accent_times.join('s, ') + 's' : '',
+    'natural resolving ending', 'no vocals', ...b.exclusions.map(x => 'no ' + translate(x)),
+  ].filter(Boolean).join(', ')
 }
 
-/** Turn a MusicBrief into upstream-neutral generation parameters.
- *  Style, mood, tempo and duration all come from the resolved intent, so
- *  prompt changes reach the upstream model instead of only the local engine. */
 export function briefToRequest(brief: MusicBrief, prompt: string) {
-  const duration = Math.max(5, Math.min(240, Math.round(brief.duration)))
-  const text = [
-    prompt || brief.generation_prompt,
-    `风格 ${brief.style_label}，情绪 ${brief.mood}，${brief.bpm} BPM，时长 ${duration} 秒`,
-    `配器：${(brief.instrumentation || []).join('、') || '器乐'}`,
-    '纯器乐，无人声，用于视频配乐',
-  ].join('；')
+  const duration = Math.round(brief.duration)
+  const tags = captionFor(brief)
   return {
-    prompt: text,
-    tags: [STYLE_EN[brief.style] || STYLE_EN.default, brief.mood, 'instrumental',
-      'background score'].filter(Boolean).join(', ').slice(0, 400),
+    prompt: prompt || brief.generation_prompt,
+    tags: tags.slice(0,400),
     style: brief.style_label,
     style_key: brief.style,
     mood: brief.mood,

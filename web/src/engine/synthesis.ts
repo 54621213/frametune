@@ -70,7 +70,20 @@ function events(brief: MusicBrief, preset: StylePreset, rnd: () => number): Ev[]
   const chordLen = beat * 4
   const step = beat / 4
   const root = mode === 'major' ? 48 : 45
-  const { prog, chord, scale, layers: L, drum, waves } = preset
+  const { prog, layers: L, drum, waves } = preset
+  const interval = (v: number) => {
+    if (mode === preset.mode) return v
+    const pitch = (v + 12) % 12
+    return mode === 'minor' ? v - Number([4,9,11].includes(pitch)) : v + Number([3,8,10].includes(pitch))
+  }
+  const chord = preset.chord.map(interval), scale = preset.scale.map(interval)
+  const lead = brief.instrumentation[0] || ''
+  const leadWave: Wave = /电钢琴/.test(lead) ? 'epiano' : /钢琴|木吉他|古筝|琵琶|古琴/.test(lead) ? 'pluck'
+    : /电吉他|铜管/.test(lead) ? 'saw' : /弦乐|提琴|二胡/.test(lead) ? 'strings'
+    : /笛/.test(lead) ? 'sine' : /萨克斯/.test(lead) ? 'square' : waves.lead
+  const bassLevel = brief.exclusions.includes('贝斯') || brief.exclusions.includes('低音提琴') ? 0 : L.bass
+  const motif = Array.from({length: 8}, () => Math.floor(rnd() * scale.length))
+
   const ev: Ev[] = []
   const r4 = (x: number) => Math.round(x * 10000) / 10000
   const swingShift = (s: number) => (s % 2 === 1 ? swing * step * 0.5 : 0)
@@ -94,39 +107,44 @@ function events(brief: MusicBrief, preset: StylePreset, rnd: () => number): Ev[]
   const bars = Math.floor(dur / chordLen) + 2
   for (let k = 0; k < bars; k++) {
     const t0 = k * chordLen
-    const cr = root + prog[k % prog.length]
+    const cr = root + interval(prog[k % prog.length])
     // Sustained harmony layer.
     for (const c of chord) {
       add(t0, chordLen + (preset.key === 'ambient' ? 1.2 : 0.25), mtof(cr + c),
         0.075 * L.pad * (0.6 + brightness * 0.6), 'pad', waves.pad)
     }
     // Bass: walking bass for jazz / lofi, otherwise a root pedal.
-    if (preset.key === 'jazz' || preset.key === 'lofi') {
+    if (preset.key === 'funk' || preset.key === 'synthwave') {
+      const pattern = preset.key === 'funk' ? [0, 3, 6, 7, 10, 13] : [0, 2, 4, 6, 8, 10, 12, 14]
+      pattern.forEach((s, i) => add(t0 + s * step, step * 1.5, mtof(cr - 12 + (i % 3 === 2 ? 7 : 0)),
+        0.11 * bassLevel, 'bass', waves.bass))
+    } else if (preset.key === 'jazz' || preset.key === 'lofi') {
       const walk = [0, chord[1] || 4, 7, scale[Math.floor(rnd() * scale.length)]]
       for (let b = 0; b < 4; b++) {
-        add(t0 + b * beat, beat * 0.9, mtof(cr - 12 + walk[b]), 0.11 * L.bass, 'bass', waves.bass)
+        add(t0 + b * beat, beat * 0.9, mtof(cr - 12 + walk[b]), 0.11 * bassLevel, 'bass', waves.bass)
       }
     } else {
-      add(t0, chordLen * 0.92, mtof(cr - 12), 0.12 * L.bass, 'bass', waves.bass)
+      add(t0, chordLen * 0.92, mtof(cr - 12), 0.12 * bassLevel, 'bass', waves.bass)
     }
     // Melodic / arpeggio layer.
     const arpStep = beat / preset.arpRate
     const steps = Math.floor(chordLen / arpStep)
     for (let s = 0; s < steps; s++) {
-      if (rnd() > 0.35 + energy * 0.45) continue
+      const position = (t0 + s * arpStep) / dur
+      const density = brief.contour === 'build' ? position : brief.contour === 'ease' ? 1 - position : 0.5
+      if (s && rnd() > 0.15 + energy * 0.45 + density * 0.4) continue
       const m = rnd() > 0.72
         ? cr + 12 + chord[Math.floor(rnd() * chord.length)]
-        : cr + 12 + scale[Math.floor(rnd() * scale.length)]
+        : cr + 12 + scale[motif[(s + 2 * Math.floor(k / 4)) % motif.length]]
       add(t0 + s * arpStep + swingShift(s), 0.26 + rnd() * 0.22, mtof(m),
-        0.055 * energy * (0.7 + brightness * 0.5) * L.pluck, 'pluck', waves.lead)
+        0.055 * energy * (0.7 + brightness * 0.5) * L.pluck, 'pluck', leadWave)
     }
-    // Short rising fill before an important cut inside this bar.
-    let hasAccent = false
-    for (let b = k * 4; b < k * 4 + 5; b++) if (accentBeats.has(b)) { hasAccent = true; break }
-    if (hasAccent) {
+    // Place the fill just before the snapped transition, even mid-bar.
+    for (let b = k * 4 + 1; b <= k * 4 + 4; b++) {
+      if (!accentBeats.has(b)) continue
       for (let j = 0; j < 3; j++) {
-        add(t0 + chordLen - (3 - j) * beat / 4, 0.16,
-          mtof(cr + 12 + scale[(j + 1) % scale.length]), 0.07 * energy * L.pluck, 'pluck', waves.lead)
+        add(b * beat - (3 - j) * beat / 4, 0.16,
+          mtof(cr + 12 + scale[(j + 1) % scale.length]), 0.07 * energy * L.pluck, 'pluck', leadWave)
       }
     }
   }
@@ -214,7 +232,9 @@ export function synthesize(brief: MusicBrief): SynthResult {
     }
     active = keep
     const lift = baseLift + (1 - baseLift) * Math.min(1.0, t / Math.max(dur * 0.55, 1))
-    const raw = v * lift + (vinyl ? vinyl * (noise() * 2 - 1) : 0)
+    const shape = brief.contour === 'ease' ? 1 - 0.6 * t / dur :
+      brief.contour === 'build' ? 0.4 + 0.6 * Math.min(1, t / dur * 1.3) : 1
+    const raw = v * shape * lift + (vinyl ? vinyl * (noise() * 2 - 1) : 0)
     lp += lpA * (raw - lp)  // brightness-dependent one-pole low pass
     buf[i] = lp
   }
