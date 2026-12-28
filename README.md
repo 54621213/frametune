@@ -11,7 +11,7 @@
 | 托管方式 | GitHub Pages，源为 `main` 分支 `/docs` 目录 |
 | 构建产物 | `docs/index.html` 与 `docs/assets/`，随代码提交 |
 | 运行依赖 | 无服务端进程；使用本地合成时无业务网络请求 |
-| 远程生成 | 可直连 ACE-Step 1.5 官方 Space，或单独部署 `proxy/` 连接授权网关 |
+| 远程生成 | Kie.ai、MusicGPT 站点试用（需管理员开通）、ACE-Step 1.5 官方 Space 和自备网关 |
 
 页面逻辑在浏览器内执行。项目元数据存于 `localStorage`，生成的音频存于 `IndexedDB`。远程生成方式、代理部署与环境变量见 [proxy/README.md](proxy/README.md)。
 
@@ -21,13 +21,19 @@
 
 浏览器对缩略图统计亮度、冷暖、饱和度和反差。画面由暗转亮时默认渐强，反向时渐弱。此分析无法识别具体人物、地点或故事，可在描述里补充场景和配器。输出是配乐音频。
 
+## 云端自由编曲
+
+在「生成服务」或分析结果页选择 Kie.ai、MusicGPT 或 ACE-Step。原始描述和每次修改都会传给模型，后写的要求优先。可以直接写「手碟、非洲复节奏，前半段留白」。云端不套用本地的 15 种预设。展开「查看完整生成提示词」可预览原文、待应用的修改、目标时长和画面转场提示。图片和视频仍在浏览器中处理，请勿在描述里写入敏感信息。
+
+Kie.ai 和 MusicGPT 共用[站点代理](https://frametune-proxy.vercel.app/health)，分别计算全站剩余次数。普通用户无需填写密钥或代理地址。未开通、额度耗尽或无法核实状态时，页面会禁止提交。两者均为纯器乐模式，最终时长和编曲由模型决定。部署和启用方法见[代理说明](proxy/README.md)。默认保留本地合成，不自动切换服务。
+
 ## 使用 ACE-Step 1.5
 
 在「画面理解与配乐设定」页选择「ACE-Step 1.5 · 免费额度」，展开完整提示词确认编曲方向，再点生成。该模式通过 [官方 Space](https://huggingface.co/spaces/ACE-Music/Ace-Step-v1.5) 的 Gradio API 提交一首器乐曲，只发送生成描述、速度、调式等参数。生成成功后下载 MP3。
 
 - 匿名请求可能被 ZeroGPU 拒绝。可在「生成服务」填入本人免费账号的 [细粒度令牌](https://huggingface.co/settings/tokens)，仅授予调用 Spaces 的权限。令牌只保留在页面内存中，仅通过 X-HF-Authorization 发往指定的官方空间。清空输入框或刷新后移除。
 - [免费额度与排队规则](https://huggingface.co/docs/hub/spaces-zerogpu) 由平台决定。测试连接只读取接口信息。匿名实测曾收到任务 ID 后返回空错误，不能保证有可用额度。本站不自动重试、不自动切换付费网关。只想使用免费额度时，请使用无付费余额的免费账号，或选择本地合成。
-- 模型提示词参考 [ACE-Step 1.5 教程](https://github.com/ace-step/ACE-Step-1.5/blob/main/docs/en/Tutorial.md)，把曲风、主奏、情绪、音色、段落变化和排除项与 BPM、调式、时长及 `[Instrumental]` 分开传递。实际音色、时长、节拍和转场以模型返回为准。
+- 参考 [ACE-Step 1.5 教程](https://github.com/ace-step/ACE-Step-1.5/blob/main/docs/en/Tutorial.md)，传入完整编曲要求、排除项、目标时长和 `[Instrumental]`。未指定速度时由模型选择 BPM，不强制指定调号或四拍子。实际音色、时长、节拍和转场以模型返回为准。
 - 例如输入「雨夜，怀旧爵士，电钢琴，90 BPM，45 秒，不要鼓」，再依次输入「慢一点」「缩短 10 秒」。保留爵士与无鼓要求，目标改为 80 BPM、35 秒。
 
 ## 功能
