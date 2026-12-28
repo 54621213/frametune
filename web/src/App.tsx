@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, downloadAudio } from './api'
+import { api, audioSrc, downloadAudio } from './api'
 import { analyzeVideo } from './analysis/video'
 import { Steps } from './components/Steps'
 import { Player } from './components/Player'
@@ -326,7 +326,7 @@ export default function App() {
                   <button className="ghost" onClick={() => setStage('analysis')}>＋ 重新生成</button>
                 </div>
                 {v ? <>
-                  <Player src={'/api/audio/' + v.asset_id} onPlayed={onPlayed} />
+                  <Player src={audioSrc(v.asset_id)} onPlayed={onPlayed} />
                   <div className="miniGrid">
                     <span>时长 <b>{v.duration}s</b></span>
                     <span>节拍 <b>{v.bpm} BPM</b></span>

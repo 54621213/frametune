@@ -1,9 +1,11 @@
-"""FrameTune server entry point - zero third-party dependencies.
+"""Optional local development server - zero third-party dependencies.
 
     python server/main.py            # http://localhost:8770
 
-Static files come from web/dist (built with `npm run build`); during frontend
-development Vite proxies /api to this port.
+The public site is a fully static SPA served by GitHub Pages from docs/;
+this entry point is kept for running the Python reference backend locally
+(research / evaluation / provider experiments). The browser engine in
+web/src/engine/ implements the same pipeline without any server.
 """
 import json
 import mimetypes
@@ -20,7 +22,7 @@ sys.path.insert(0, HERE)
 import db  # noqa: E402
 import api  # noqa: E402
 
-WEB = os.path.join(ROOT, "web", "dist")
+WEB = os.environ.get("FRAMETUNE_WEB") or os.path.join(ROOT, "docs")
 PORT = int(os.environ.get("FRAMETUNE_PORT", "8770"))
 
 
