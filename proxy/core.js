@@ -14,7 +14,9 @@
  *  works with any REST gateway that uses a Bearer key and an async task API.
  *  No browser-session cookies, no headless automation, no captcha bypass. */
 
-const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' }
+import { availability, cloudRoute, isCloud, limitFor } from './cloud.js'
+
+const JSON_HEADERS = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json; charset=utf-8' }
 
 function cors(env) {
   return {
@@ -138,12 +140,16 @@ function submitBody(c, body) {
 }
 
 /** @param {Request} request @param {object} env */
-export async function handle(request, env = {}) {
+export async function handle(request, env = {}, ledger = null) {
   const url = new URL(request.url)
   const path = url.pathname.replace(/\/+$/, '') || '/'
   const suffix = path.split('/').pop()
   const C = cors(env)
 
+  const origin = request.headers.get('origin')
+  if (origin && env.ALLOWED_ORIGIN && env.ALLOWED_ORIGIN !== '*' && env.ALLOWED_ORIGIN !== origin) {
+    return json({ error: 'origin not allowed' }, 403, env)
+  }
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: C })
   const ip = (request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'local').split(',')[0]
   if (limited(ip, env)) return json({ error: 'rate limit exceeded' }, 429, env)
@@ -151,15 +157,26 @@ export async function handle(request, env = {}) {
   if (suffix === 'health' || path === '/health') {
     const suno = config('suno-gateway', env)
     const ace = config('ace-step', env)
-    const configured = Boolean((suno && suno.key && suno.base) || (ace && ace.key && ace.base))
-    return json({ product: 'frametune-proxy', configured,
-      providers: { 'suno-gateway': Boolean(suno && suno.key && suno.base), 'ace-step': Boolean(ace && ace.key && ace.base) } }, 200, env)
+    let remaining
+    try { remaining = await availability(env, ledger) }
+    catch { return json({ error: '无法读取试用额度，已暂停提交。' }, 503, env) }
+    const providers = { kie: remaining.kie > 0, musicgpt: remaining.musicgpt > 0,
+      'suno-gateway': Boolean(suno.key && suno.base), 'ace-step': Boolean(ace.key && ace.base) }
+    return json({ product: 'frametune-proxy', configured: Object.values(providers).some(Boolean),
+      providers, remaining, enabled: { kie: !!limitFor('kie', env, ledger), musicgpt: !!limitFor('musicgpt', env, ledger) } }, 200, env)
   }
 
   if (suffix === 'generate' && request.method === 'POST') {
     let body
     try { body = await request.json() } catch { return json({ error: 'invalid JSON body' }, 400, env) }
-    const c = config(String(body.provider || ''), env)
+    if (!body || typeof body.provider !== 'string') return json({ error: 'missing provider' }, 400, env)
+    if (isCloud(body.provider)) {
+      if (!origin || origin !== env.ALLOWED_ORIGIN || !request.headers.get('content-type')?.startsWith('application/json')) {
+        return json({ error: 'origin or content type not allowed' }, 403, env)
+      }
+      return cloudRoute('generate', body, env, ledger, C)
+    }
+    const c = config(body.provider, env)
     if (!c || !c.key || !c.base) return json({ error: 'provider not configured' }, 400, env)
     try {
       const d = await upstreamFetch(c, c.submit, { method: 'POST', body: JSON.stringify(submitBody(c, body)) })
@@ -167,6 +184,11 @@ export async function handle(request, env = {}) {
       if (!id) return json({ error: 'upstream returned no task id' }, 502, env)
       return json({ task_id: b64({ p: body.provider, u: id }) }, 200, env)
     } catch (e) { return json({ error: 'submit failed: ' + (e.message || 'upstream error') }, 502, env) }
+  }
+
+  const id = url.searchParams.get('id') || ''
+  if ((suffix === 'task' || suffix === 'audio') && id.startsWith('ft-')) {
+    return cloudRoute(suffix, id, env, ledger, C)
   }
 
   if (suffix === 'task') {
@@ -197,7 +219,7 @@ export async function handle(request, env = {}) {
     }
     if (!audioAllowed(target, c, env)) return json({ error: 'audio host not allowed' }, 403, env)
     try {
-      const r = await fetch(target, { headers: c.key ? { Authorization: 'Bearer ' + c.key } : {}, signal: AbortSignal.timeout(60000) })
+      const r = await fetch(target, { redirect: 'error', headers: c.key && new URL(target).origin === new URL(c.base).origin ? { Authorization: 'Bearer ' + c.key } : {}, signal: AbortSignal.timeout(60000) })
       if (!r.ok) throw new Error('upstream HTTP ' + r.status)
       const buf = await r.arrayBuffer()
       return new Response(buf, { status: 200, headers: {

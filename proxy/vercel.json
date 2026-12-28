@@ -1,3 +1,7 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/frame" }]
+  "functions": { "api/frame.js": { "maxDuration": 90 } },
+  "rewrites": [
+    { "source": "/", "destination": "/api/frame?route=health" },
+    { "source": "/:route(health|generate|task|audio)", "destination": "/api/frame?route=:route" }
+  ]
 }
