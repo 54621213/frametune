@@ -43,7 +43,7 @@ export async function downloadAudio(pid: string, v: Version) {
   }
   const a = document.createElement('a')
   a.href = url
-  a.download = `FrameTune-v${v.version_no}.wav`
+  a.download = `FrameTune-v${v.version_no}.${v.asset?.format || 'wav'}`
   document.body.appendChild(a)
   a.click()
   a.remove()

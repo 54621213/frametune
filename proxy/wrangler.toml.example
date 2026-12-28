@@ -1,0 +1,17 @@
+name = "frametune-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+# Set secrets with:  wrangler secret put SUNO_API_KEY
+# Non-secret values can live here as [vars].
+[vars]
+# SUNO_API_BASE = "https://api.reapi.ai/v1"
+# SUNO_SUBMIT_PATH = "/audio/generations"
+# SUNO_QUERY_PATH = "/tasks/{id}"
+# SUNO_MODEL = "suno-music"
+# ACE_STEP_BASE = "https://your-ace-step-endpoint"
+# ACE_STEP_SUBMIT_PATH = "/generate"
+# ACE_STEP_QUERY_PATH = "/task/{id}"
+# AUDIO_HOSTS = "cdn.example.com"
+# ALLOWED_ORIGIN = "https://54621213.github.io"
+# RATE_LIMIT_PER_MIN = "30"

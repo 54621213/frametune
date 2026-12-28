@@ -69,6 +69,7 @@ export interface Version {
 export interface Job {
   id: string; status: 'queued' | 'running' | 'succeeded' | 'failed'
   provider: string; model: string; latency: number | null; cost: number | null; error: string | null
+  progress?: number
 }
 export interface TrackEvent {
   id: string; event_type: string; version_id: string | null

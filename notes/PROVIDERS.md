@@ -1,8 +1,20 @@
 # Provider 接入与供应商策略
 
-对应 PRD 第 10 节：第一阶段只接一个主供应商，但通过 Adapter 保持可替换。当前线上静态版使用 `web/src/engine/styles.ts` 的风格预设与 `synthesis.ts` 合成；下述 `server/providers/` 为 Python 参考实现的适配器骨架。
+对应 PRD 第 10 节：第一阶段只接一个主供应商，但通过 Adapter 保持可替换。静态版默认使用 `web/src/engine/styles.ts` 的风格预设与 `synthesis.ts` 合成，并可通过 `proxy/` 接入外部音乐生成服务；下述 `server/providers/` 为 Python 参考实现的适配器骨架。
 
-## 当前 Provider
+## 静态版 Provider
+
+在站点右上角「生成服务」中选择生成方式并填入代理地址，设置保存在 `localStorage`。
+
+| 名称 | 状态 | 说明 |
+| --- | --- | --- |
+| `local` | 默认、可用 | 浏览器内程序化器乐合成，成本 0，确定性输出，无需代理 |
+| `suno-gateway` | 需部署代理并配置密钥 | 经 `proxy/` 调用 Bearer 鉴权的 Suno REST 网关 |
+| `ace-step` | 需部署代理并配置密钥 | 经 `proxy/` 调用 ACE-Step 模型端点 |
+
+`web/src/engine/providers.ts` 实现「提交 → 轮询 → 音频取回」，把 `MusicBrief` 的时长、风格、情绪、BPM 与配器映射为请求参数；`proxy/core.js` 用环境变量配置上游端点并对不同网关的响应字段做归一化。上游调整只需改 `proxy/README.md` 中的路径变量，前端代码不变。生成任务记录 `provider`、`model`、`latency`，版本授权状态标记为 `upstream_terms_apply`。
+
+## Python 参考实现的 Provider
 
 | 名称 | 状态 | 说明 |
 | --- | --- | --- |
@@ -19,7 +31,7 @@ export FRAMETUNE_MUSIC_TIMEOUT=180                     # 可选
 export FRAMETUNE_MUSIC_COST=0.12                       # 可选，单次成本（用于指标看板）
 ```
 
-## 适配器契约
+## Python 适配器契约
 
 `server/providers/base.py` 定义 `MusicProvider.generate(brief, out_path) -> quality dict`。
 `server/providers/third_party.py` 中只有 `submit()` / `poll()` 了解供应商字段：

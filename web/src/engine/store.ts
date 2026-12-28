@@ -9,11 +9,13 @@ import type {
 import { buildBrief, type AnalysisLike } from './brief'
 import { refine } from './visual'
 import { synthesize } from './synthesis'
-import { qualityReport } from './quality'
+import { beatAlignmentScore, qualityReport, tempoStability } from './quality'
 import { deleteAudio, ensureAudioUrl, putAudio } from './idb'
+import { generateRemote, getProvider, loadSettings } from './providers'
 
 const KEY = 'frametune_state_v1'
 const TERMS_VERSION = 'mvp-local-v1'
+const TERMS_PROVIDER = 'mvp-upstream-v1'
 const EVENTS = new Set(['preview_played', 'version_selected', 'regeneration_requested',
   'download_clicked', 'rating_submitted', 'analysis_corrected'])
 
@@ -103,6 +105,71 @@ function saveBrief(p: ProjectRow, userPrompt: string, correction = ''): MusicBri
   return brief
 }
 
+interface Produced {
+  blob: Blob
+  duration: number
+  format: string
+  report: QualityReport
+  provider: string
+  model: string
+  cost: number | null
+  license: { license_status: string; terms_version: string }
+  task?: string
+}
+
+/** Remote audio has no waveform-level measurement here; the report records
+ *  planning metrics and clearly labels them as such. */
+function remoteReport(brief: MusicBrief, format: string, bytes: number, duration: number,
+                      extra: Record<string, unknown>): QualityReport {
+  const beats = brief.beat_times || []
+  const tol = Math.max(0.25, (60 / (brief.bpm || 96)) / 2)
+  return {
+    audio_quality_checks: {
+      valid: true, source: 'upstream', path: 'audio.' + format,
+      bytes, duration, note: '上游生成的音频，未做波形级实测；节拍指标为配乐规划值',
+    },
+    shot_density: brief.shot_density,
+    beat_alignment_score: beatAlignmentScore(brief.accent_times || [], beats, tol),
+    beat_alignment_tolerance: Math.round(tol * 1000) / 1000,
+    tempo_stability: tempoStability(beats),
+    bpm: brief.bpm,
+    prompt_version: brief.prompt_version,
+    generation: extra,
+  }
+}
+
+async function produce(brief: MusicBrief, providerId: string, latency: number,
+                       onProgress?: (p: number, s: string) => void): Promise<Produced> {
+  const settings = loadSettings()
+  const info = getProvider(providerId)
+  const remote = providerId !== 'local'
+  if (remote && !settings.base) throw new Error('未配置生成代理地址，请在「生成服务」中设置')
+
+  if (remote) {
+    const r = await generateRemote({
+      base: settings.base, provider: providerId, brief,
+      prompt: brief.generation_prompt, onProgress,
+    })
+    const extra = { provider: providerId, model: info.label, cost: null, latency,
+      task_id: r.taskId, track_id: r.trackId, duration: r.duration, format: r.format }
+    return {
+      blob: r.blob, duration: r.duration, format: r.format,
+      report: remoteReport(brief, r.format, r.blob.size, r.duration, extra),
+      provider: providerId, model: info.label, cost: null, task: r.taskId,
+      license: { license_status: 'upstream_terms_apply', terms_version: TERMS_PROVIDER },
+    }
+  }
+
+  const { blob, quality, pcm } = synthesize(brief)
+  const report = qualityReport(brief, pcm, quality,
+    { provider: 'local', model: 'local-instrumental-v1', cost: 0, latency })
+  return {
+    blob, duration: quality.duration, format: 'wav', report,
+    provider: 'local', model: 'local-instrumental-v1', cost: 0,
+    license: { license_status: 'review_terms_before_commercial_use', terms_version: TERMS_VERSION },
+  }
+}
+
 async function work(jid: string, pid: string, brief: MusicBrief) {
   const p = state.projects[pid]
   const job = p?.jobs[jid]
@@ -110,42 +177,43 @@ async function work(jid: string, pid: string, brief: MusicBrief) {
   const started = now()
   job.status = 'running'
   save()
-  await sleep(300) // let the UI paint the "generating" state before CPU work
+  await sleep(300) // let the UI paint the "generating" state
   try {
-    const { blob, quality, pcm } = synthesize(brief)
+    const out = await produce(brief, job.provider, 0, (progress) => {
+      job.progress = progress
+      save()
+    })
     const assetId = newId('ast_')
-    await putAudio(assetId, blob)
+    await putAudio(assetId, out.blob)
     const versionNo = p.versions.length + 1
     const versionId = newId('ver_')
     const latency = Math.round((now() - started) * 100) / 100
-    const report = qualityReport(brief, pcm, quality,
-      { provider: 'local', model: 'local-instrumental-v1', cost: 0, latency })
+    out.report.generation = { ...(out.report.generation || {}), latency }
     const v: Version = {
-      id: versionId, version_no: versionNo, bpm: brief.bpm, duration: quality.duration,
+      id: versionId, version_no: versionNo, bpm: brief.bpm, duration: out.duration,
       prompt_snapshot: brief.generation_prompt, asset_id: assetId, created_at: now(),
-      asset: { id: assetId, size: quality.bytes, format: 'wav', duration: quality.duration },
-      quality_report: report,
-      license: { license_status: 'review_terms_before_commercial_use', terms_version: TERMS_VERSION },
+      asset: { id: assetId, size: out.blob.size, format: out.format, duration: out.duration },
+      quality_report: out.report, license: out.license,
     }
-    p.assets.push({ id: assetId, kind: 'audio', format: 'wav', size: quality.bytes,
-      duration: quality.duration, created_at: now() })
+    p.assets.push({ id: assetId, kind: 'audio', format: out.format, size: out.blob.size,
+      duration: out.duration, created_at: now() })
     p.versions.push(v)
-    p.quality[versionId] = report
-    p.license[versionId] = v.license!
+    p.quality[versionId] = out.report
+    p.license[versionId] = out.license
     job.status = 'succeeded'
     job.latency = latency
-    job.cost = 0
+    job.cost = out.cost
     p.status = 'ready'
     emit(p, 'generation_completed', {
-      version_id: versionId, duration: quality.duration, cost: 0, latency,
-      provider: 'local', beat_alignment: report.beat_alignment_score,
+      version_id: versionId, duration: out.duration, cost: out.cost, latency,
+      provider: out.provider, task: out.task, beat_alignment: out.report.beat_alignment_score,
     })
   } catch (e) {
     job.status = 'failed'
     job.error = e instanceof Error ? e.message : String(e)
     job.latency = Math.round((now() - started) * 100) / 100
     p.status = 'failed'
-    emit(p, 'generation_failed', { error: job.error })
+    emit(p, 'generation_failed', { error: job.error, provider: job.provider })
     save()
   }
 }
@@ -216,7 +284,7 @@ export const store = {
     return brief
   },
 
-  generate: async (pid: string, correction = '', _provider?: string) => {
+  generate: async (pid: string, correction = '', provider?: string) => {
     const p = project(pid)
     if (!p.brief) throw new Error('no music brief yet; submit analysis or a text prompt first')
     let brief = p.brief
@@ -224,13 +292,15 @@ export const store = {
       brief = saveBrief(p, p.brief_user_prompt, correction)
       emit(p, 'regeneration_requested', { comment: correction })
     }
+    const providerId = provider || loadSettings().provider || 'local'
     const jid = newId('job_')
-    const job: Job = { id: jid, status: 'queued', provider: 'local',
-      model: 'local-instrumental-v1', latency: null, cost: 0, error: null }
+    const job: Job = { id: jid, status: 'queued', provider: providerId,
+      model: providerId === 'local' ? 'local-instrumental-v1' : getProvider(providerId).id,
+      latency: null, cost: null, error: null, progress: 0 }
     p.jobs[jid] = job
     p.status = 'generating'
     emit(p, 'generation_submitted', {
-      provider: 'local', model: job.model, prompt_version: brief.prompt_version, correction,
+      provider: providerId, model: job.model, prompt_version: brief.prompt_version, correction,
     })
     void work(jid, pid, brief)
     return { job_id: jid, status: 'queued', brief }

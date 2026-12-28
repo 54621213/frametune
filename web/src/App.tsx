@@ -4,6 +4,7 @@ import { analyzeVideo } from './analysis/video'
 import { Steps } from './components/Steps'
 import { Player } from './components/Player'
 import { EventTrail } from './components/EventTrail'
+import { PROVIDERS, loadSettings, probeProxy, saveSettings, type ProviderSettings } from './engine/providers'
 import type { AnalysisResponse, InputType, Job, MusicBrief, Stage, TrackEvent, Version, VideoUnderstanding } from './types'
 
 const EXAMPLES = [
@@ -43,7 +44,20 @@ export default function App() {
   const [rating, setRating] = useState<Record<string, number>>({})
   const [rated, setRated] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
+  const [showSettings, setShowSettings] = useState(false)
+  const [settings, setSettings] = useState<ProviderSettings>(() => loadSettings())
+  const [probe, setProbe] = useState<{ ok: boolean; message: string } | null>(null)
   const timer = useRef<number | null>(null)
+
+  const updateSettings = (next: ProviderSettings) => {
+    setSettings(next)
+    saveSettings(next)
+    setProbe(null)
+  }
+  const testProxy = async () => {
+    setProbe({ ok: false, message: '正在检测…' })
+    setProbe(await probeProxy(settings.base))
+  }
 
   const refreshEvents = async (id: string) => {
     try { setEvents((await api.events(id)).events) } catch { /* non-blocking */ }
@@ -172,9 +186,32 @@ export default function App() {
       <header className="top">
         <div className="brand" onClick={reset}><span className="mark">◉</span> FrameTune <small>AI 视频智能配乐</small></div>
         <div className="topRight"><span className="pill">MVP 验证版 · V2.0</span>
+          <button className="ghost" onClick={() => setShowSettings(!showSettings)}>生成服务</button>
           {pid ? <button className="ghost" onClick={reset}>＋ 新项目</button> : null}</div>
       </header>
       <Steps stage={stage} />
+      {showSettings ? (
+        <div className="settingsBar">
+          <div className="settingsHead">
+            <b>生成服务</b>
+            <button className="link" onClick={() => setShowSettings(false)}>收起</button>
+          </div>
+          <div className="settingsGrid">
+            <label>音乐生成方式
+              <select value={settings.provider} onChange={e => updateSettings({ ...settings, provider: e.target.value })}>
+                {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </select>
+            </label>
+            <label>代理地址
+              <input value={settings.base} onChange={e => updateSettings({ ...settings, base: e.target.value })}
+                placeholder="https://your-worker.workers.dev" />
+            </label>
+            <button className="secondary" onClick={testProxy}>测试连接</button>
+          </div>
+          <p className="hint">{PROVIDERS.find(p => p.id === settings.provider)?.notes}. 上游密钥只保存在代理的环境变量中，本页面不存储密钥。</p>
+          {probe ? <p className={'hint ' + (probe.ok ? 'okText' : 'errText')}>{probe.message}</p> : null}
+        </div>
+      ) : null}
       {error ? <div className="error" role="alert">{error}<button onClick={() => setError('')}>✕</button></div> : null}
 
       {stage === 'landing' && (
@@ -313,16 +350,20 @@ export default function App() {
           <h2>{job?.status === 'running' ? '正在生成配乐…' : '任务已排队'}</h2>
           <p className="hint">
             {job?.status === 'running'
-              ? '正在按画面内容、情绪走向与重要切换点合成器乐背景音乐，随后做质量评测。'
+              ? `生成方式：${PROVIDERS.find(p => p.id === settings.provider)?.label}。正在按配乐规划提交任务并等待上游返回音频。`
               : '异步任务已创建，稍候片刻。关闭页面也可通过项目 ID 恢复状态。'}
           </p>
+          {job?.progress ? <div className="progress"><i style={{ width: job.progress + '%' }} /></div> : null}
           <div className="card stageList">
             <div>✓ 视频理解与配乐规划</div>
-            <div className={job?.status === 'running' ? 'now' : ''}>{job?.status === 'succeeded' ? '✓' : '→'} 音乐生成（{brief?.provider || 'local'} provider）</div>
-            <div>→ 音频质量检查 / 节拍匹配评测</div>
+            <div className={job?.status === 'running' ? 'now' : ''}>{job?.status === 'succeeded' ? '✓' : '→'} 音乐生成（{job?.provider || settings.provider}）</div>
+            <div>→ 音频取回与匹配评测</div>
             <div>→ 试听与下载</div>
           </div>
-          {job?.status === 'failed' ? <button className="primary" onClick={() => generate()}>重试生成</button> : null}
+          {job?.status === 'failed' ? <>
+            <p className="hint errText">{job.error}。可在「生成服务」中切换回本地程序化合成。</p>
+            <button className="primary" onClick={() => generate()}>重试生成</button>
+          </> : null}
           <button className="link" onClick={() => setStage('analysis')}>返回分析结果</button>
         </main>
       )}
@@ -345,12 +386,14 @@ export default function App() {
                   <div className="miniGrid">
                     <span>时长 <b>{v.duration}s</b></span>
                     <span>节拍 <b>{v.bpm} BPM</b></span>
-                    <span>格式 <b>WAV · 16bit</b></span>
+                    <span>格式 <b>{(v.asset?.format || 'wav').toUpperCase()}</b></span>
                     <span>大小 <b>{v.asset ? (v.asset.size / 1024 / 1024).toFixed(2) + ' MB' : '—'}</b></span>
+                    <span>生成方式 <b>{String(v.quality_report?.generation?.provider ?? 'local')}</b></span>
                   </div>
-                  <button className="primary wide" onClick={doDownload}>下载音频 · WAV</button>
-                  <p className="hint">授权状态：{v.license?.license_status === 'review_terms_before_commercial_use'
-                    ? '本地合成，可试听与下载；商用前请核查所选供应商条款。' : (v.license?.license_status || '待核查')}</p>
+                  <button className="primary wide" onClick={doDownload}>下载音频 · {(v.asset?.format || 'wav').toUpperCase()}</button>
+                  <p className="hint">授权状态：{v.license?.license_status === 'upstream_terms_apply'
+                    ? '由上游服务生成，使用与商用范围以该服务的条款为准。'
+                    : '本地程序化合成，可试听与下载；商用前请核查所选供应商条款。'}</p>
                 </> : null}
               </div>
               {v?.quality_report ? (
@@ -361,10 +404,12 @@ export default function App() {
                     <span>节拍稳定 <b>{v.quality_report.tempo_stability}</b></span>
                     <span>镜头密度 <b>{v.quality_report.shot_density}/s</b></span>
                     <span>音频检查 <b>{v.quality_report.audio_quality_checks?.valid ? '通过' : '异常'}</b></span>
-                    <span>削波 <b>{String(v.quality_report.audio_quality_checks?.no_clipping)}</b></span>
-                    <span>时长正确 <b>{String(v.quality_report.audio_quality_checks?.duration_ok)}</b></span>
+                    <span>削波 <b>{v.quality_report.audio_quality_checks?.no_clipping === undefined
+                      ? '—' : String(v.quality_report.audio_quality_checks.no_clipping)}</b></span>
+                    <span>时长正确 <b>{v.quality_report.audio_quality_checks?.duration_ok === undefined
+                      ? '—' : String(v.quality_report.audio_quality_checks.duration_ok)}</b></span>
                   </div>
-                  <p className="hint">节拍贴合仅为辅助指标，不作为唯一质量判断（PRD 11.2）。</p>
+                  <p className="hint">节拍贴合仅为辅助指标，不作为唯一质量判断（PRD 11.2）。{v.quality_report.audio_quality_checks?.source === 'upstream' ? '上游音频未做波形级实测。' : ''}</p>
                 </div>
               ) : null}
               <EventTrail events={events} />
